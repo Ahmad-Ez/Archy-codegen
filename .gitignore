@@ -1,5 +1,7 @@
 __pycache__
 /.venv
-/archetypes/pex_webapp.py
+/archetypes/project_a.py
+/archetypes/project_p.py
+/archetypes/nextjs_landing_page.py
 archy_config.json
 run.ps1
