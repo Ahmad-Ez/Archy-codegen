@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import pyperclip
 from pprint import pprint
 import shutil
@@ -47,6 +48,17 @@ COMMAND_DEFINITIONS = {
         "usage": "generate_readme",
         "desc": "Creates a README.md from the project state.",
         "ai_aware": True
+    },
+    # Headless / Automation Commands
+    "get-prompt": {
+        "usage": "get-prompt <command> <args...>",
+        "desc": "Outputs the prompt for a given command to stdout. (Headless)",
+        "ai_aware": False
+    },
+    "apply": {
+        "usage": "apply <path/to/response.json>",
+        "desc": "Applies a JSON state update from a file or stdin. (Headless)",
+        "ai_aware": False
     },
     # Client-Side Only Commands (For user help, but not sent to the LLM)
     "sync": {
@@ -428,7 +440,7 @@ def prompt_for_id(prompt_message, id_options):
             print("[System] Invalid input. Please enter a number.")
 
 # --- LLM Interaction & State Processing ---
-def generate_prompt_for_user(user_command):
+def generate_prompt_for_user(user_command, print_output=True):
     """Constructs a context-aware prompt based on the archetype and state, prints it, and copies it to the clipboard."""
     # Determine the base prompt (either from Archy core or archetype override)
     if getattr(current_archetype_module, 'PROMPT_OVERRIDE', False):
@@ -504,14 +516,15 @@ def generate_prompt_for_user(user_command):
 
     prompt = f"{base_prompt}\n\n--- Current Project State (Context) ---\n{json.dumps(context_state, indent=2)}\n\n--- User Command ---\n{user_command}"
 
-    print("\n--- PROMPT FOR MANUAL EXECUTION (Copied to Clipboard) ---")
-    print(prompt)
-    print("-------------------------------------------------------------")
-    try:
-        pyperclip.copy(prompt)
-        print("[System] Prompt has been copied to your clipboard.")
-    except pyperclip.PyperclipException:
-        print("[System] Could not copy to clipboard. Please install 'pyperclip' or copy the prompt manually.")
+    if print_output:
+        print("\n--- PROMPT FOR MANUAL EXECUTION (Copied to Clipboard) ---")
+        print(prompt)
+        print("-------------------------------------------------------------")
+        try:
+            pyperclip.copy(prompt)
+            print("[System] Prompt has been copied to your clipboard.")
+        except pyperclip.PyperclipException:
+            print("[System] Could not copy to clipboard. Please install 'pyperclip' or copy the prompt manually.")
     return prompt, file_ownership
 
 def _merge_requirements_txt(old_content, new_content):
@@ -686,20 +699,42 @@ def show_dependencies():
 def main():
     """The main REPL for interacting with Archy."""
     global project_state, project_path, current_archetype_module, custom_commands
-    print("Welcome to Archy AI Developer Co-pilot.")
+    
+    # Check for headless/single-command mode
+    headless_mode = False
+    headless_command = ""
+    
+    if len(sys.argv) > 1:
+        # Usage: python archy.py <project_path> [command args...]
+        path_arg = sys.argv[1]
+        if path_arg == '.':
+            project_path = os.getcwd()
+        else:
+            project_path = os.path.abspath(path_arg)
+        
+        if not os.path.exists(project_path):
+             print(f"[System] Error: Project path '{project_path}' does not exist.")
+             return
+        
+        if len(sys.argv) > 2:
+            headless_mode = True
+            headless_command = " ".join(sys.argv[2:])
+    else:
+        print("Welcome to Archy AI Developer Co-pilot.")
 
     available_archetypes = load_archetypes()
     if not available_archetypes:
         print("[System] No archetypes found. Please create a python file in the 'archetypes' directory.")
         return
 
-    # --- Project Selection at Startup ---
-    selected_path = select_project_path()
-    if not selected_path:
-        print("Exiting Archy. Goodbye!")
-        return
+    # --- Project Selection ---
+    if not project_path:
+        selected_path = select_project_path()
+        if not selected_path:
+            print("Exiting Archy. Goodbye!")
+            return
+        project_path = selected_path
 
-    project_path = selected_path
     project_state = load_state()
     if project_state is None: # Handle JSON parsing error from load_state
         print("Exiting due to corrupted state file.")
@@ -708,26 +743,58 @@ def main():
 
     # --- Archetype Selection and Initialization ---
     is_new_project = not bool(project_state)
-    if not select_or_load_archetype(available_archetypes):
-        return # Exit if no archetype could be selected/loaded
+    
+    # In headless mode, we can't prompt. Fail if archetype is missing.
+    if headless_mode:
+        archetype_conf_path = os.path.join(project_path, ARCHETYPE_CONFIG_FILE)
+        if os.path.exists(archetype_conf_path):
+            with open(archetype_conf_path, 'r') as f:
+                archetype_name = f.read().strip()
+            if archetype_name in available_archetypes:
+                current_archetype_module = available_archetypes[archetype_name]
+            else:
+                 print(f"[System] Error: Archetype '{archetype_name}' not found.")
+                 return
+        elif is_new_project:
+             # Try to infer 'simple' or fail
+             if 'simple' in available_archetypes:
+                 current_archetype_module = available_archetypes['simple']
+             else:
+                 print("[System] Error: No archetype config found and 'simple' archetype missing.")
+                 return
+    else:
+        if not select_or_load_archetype(available_archetypes):
+            return # Exit if no archetype could be selected/loaded
 
     if is_new_project:
         project_state = current_archetype_module.get_initial_state()
         project_state.setdefault('projectConfig', {})['outputPath'] = project_path
         save_state()
-        print("[System] New project state initialized from archetype.")
+        if not headless_mode:
+            print("[System] New project state initialized from archetype.")
     
     # Load custom commands from the archetype
     if hasattr(current_archetype_module, 'get_custom_commands'):
         custom_commands = current_archetype_module.get_custom_commands()
-        if custom_commands:
+        if custom_commands and not headless_mode:
             print(f"[System] Loaded {len(custom_commands)} custom command(s) from archetype.")
 
 
-    print("Type 'help' for a list of commands, or 'exit' to quit.")
+    if not headless_mode:
+        print("Type 'help' for a list of commands, or 'exit' to quit.")
 
     while True:
-        user_input = input("\n> ")
+        if headless_mode:
+            if not headless_command:
+                break
+            user_input = headless_command
+            headless_command = None # Ensure single execution
+        else:
+            try:
+                user_input = input("\n> ")
+            except EOFError:
+                break
+        
         if not user_input:
             continue
         command_parts = user_input.split(maxsplit=1)
@@ -784,6 +851,60 @@ def main():
                 print(f"[System] Error executing custom command '{command}': {e}")
             continue
         
+        # --- Headless / Automation Commands ---
+        elif command == 'get-prompt':
+             if not args:
+                 if not headless_mode: print("[System] Usage: get-prompt <command> <args...>")
+                 continue
+             
+             # Capture prompt without printing/copying
+             prompt, _ = generate_prompt_for_user(args, print_output=False)
+             if prompt:
+                 # Print ONLY the prompt to stdout for capturing
+                 print(prompt)
+             continue
+
+        elif command == 'apply':
+             if not args:
+                 if not headless_mode: print("[System] Usage: apply <path/to/response.json>")
+                 continue
+             
+             json_data = None
+             if args == '-':
+                 try:
+                     json_data = json.load(sys.stdin)
+                 except json.JSONDecodeError as e:
+                     print(f"[System] Error reading JSON from stdin: {e}")
+             else:
+                 if not os.path.exists(args):
+                     print(f"[System] Error: File '{args}' not found.")
+                 else:
+                     try:
+                        with open(args, 'r', encoding='utf-8') as f:
+                            json_data = json.load(f)
+                     except json.JSONDecodeError as e:
+                        print(f"[System] Error parsing JSON file: {e}")
+             
+             if json_data:
+                 # Reconstruct file_ownership for specific task updates to ensure safe merging
+                 file_ownership = {}
+                 update_code = json_data.get('stateUpdate', {}).get('code', {})
+                 current_code = project_state.get('code', {})
+                 
+                 for task_id, task_data in update_code.items():
+                     for file_path in task_data.get('files', {}):
+                         # Search who currently owns this file
+                         for owner_id, owner_data in current_code.items():
+                             if file_path in owner_data.get('files', {}):
+                                 file_ownership[file_path] = owner_id
+                                 break
+                 
+                 if 'stateUpdate' in json_data:
+                    process_state_update(json_data['stateUpdate'], file_ownership)
+                 else:
+                    print("[System] Error: Invalid JSON structure. Missing 'stateUpdate'.")
+             continue
+
         # --- Commands that don't need the LLM ---
         elif command == 'check':
             print("[System] Running pre-flight checks...")

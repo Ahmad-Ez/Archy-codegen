@@ -24,6 +24,7 @@ This tool is built on a few key principles to ensure a robust and predictable de
   * **Intelligent Dependency & File Merging**: Automatically detects when a task needs to modify a file created by another task (e.g., adding a new dependency to an existing `requirements.txt`). It instructs the AI to perform the merge and ensures the final result is correctly combined in the project state.
   * **Clipboard Integration**: Automatically copies generated prompts to your clipboard (requires `pyperclip`).
   * **File Syncing & Protection**: A `sync` command to regenerate all project files from the state file. An `.archyignore` file can be used to protect specific files from being overwritten.
+  * **Headless / Agent Mode**: Supports programmatic usage via `get-prompt` and `apply` commands, allowing AI agents to drive the workflow. See [Agent Integration Docs](docs/AGENT_INTEGRATION.md).
 
 ### Project Structure
 
